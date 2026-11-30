@@ -1,0 +1,65 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    // Owner = verified owner email only. Log in with a verified email or Google.
+    function isOwner() { return signedIn() && request.auth.token.email == 'patacjustinekeo@gmail.com' && request.auth.token.email_verified == true; }
+    function mine(uid) { return signedIn() && request.auth.uid == uid; }
+
+    match /menu/{id} { allow read: if true; allow write: if isOwner(); }          // products
+    match /settings/{id} { allow read: if true; allow write: if isOwner(); }      // site content, payments, delivery fee
+    match /users/{uid} { allow read, write: if isOwner() || mine(uid); }
+    match /inquiries/{id} {                                                       // contact form
+      allow create: if request.resource.data.keys().hasOnly(['name','email','message','createdAt'])
+        && request.resource.data.message.size() <= 2000 && request.resource.data.name.size() <= 120 && request.resource.data.email.size() <= 160;
+      allow read, delete: if isOwner();
+    }
+    match /subscribers/{id} {                                                     // newsletter
+      allow create: if request.resource.data.keys().hasOnly(['email','createdAt'])
+        && request.resource.data.email.matches('^[^@ ]+@[^@ ]+[.][^@ ]+$') && request.resource.data.email.size() <= 160;
+      allow read, delete: if isOwner();
+    }
+    match /gallery/{id} {                                                         // recent work photos on the home page
+      allow read: if true;
+      allow create: if isOwner() && request.resource.data.img.size() < 400000;
+      allow update, delete: if isOwner();
+    }
+    match /orders/{id} {
+      allow read: if isOwner() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if mine(request.resource.data.uid) && !isOwner()
+        && request.resource.data.status == 'Received'
+        && request.resource.data.total is number && request.resource.data.total > 0
+        && request.resource.data.keys().hasOnly(['uid','name','email','phone','kind','summary','details','total','date','time','method','address','notes','status','createdAt','preview','refImg','items','payment','ref','deliveryFee','occasion','qty','needMs','rush'])
+        && (!('preview' in request.resource.data) || request.resource.data.preview.size() < 300000)
+        && (!('refImg' in request.resource.data) || request.resource.data.refImg.size() < 300000)
+        && (!('needMs' in request.resource.data) || request.resource.data.needMs is number);
+      allow update: if (isOwner() && (resource.data.status != 'Cancelled' || request.resource.data.status == 'Cancelled'))
+        || (mine(resource.data.uid) && resource.data.status == 'Received'
+        && request.resource.data.status == 'Cancelled'
+        && resource.data.keys().hasAny(['needMs']) && resource.data.needMs > request.time.toMillis() + 86400000
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelledBy','cancelledAt']));
+      allow delete: if isOwner();
+    }
+    match /reviews/{orderId} {                                                    // customer feedback, one per completed order
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid','name','rating','text','createdAt'])
+        && request.resource.data.rating is int && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && request.resource.data.text.size() <= 500 && request.resource.data.name.size() <= 80
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.status == 'Completed';
+      allow update, delete: if isOwner();
+    }
+    match /chats/{uid} {
+      allow read, write: if isOwner() || mine(uid);
+      match /messages/{mid} {
+        allow read: if isOwner() || mine(uid);
+        allow create: if (isOwner() && request.resource.data.from == 'owner') || (mine(uid) && request.resource.data.from == 'customer')
+          && request.resource.data.keys().hasOnly(['from','at','text','img'])
+          && (!('text' in request.resource.data) || request.resource.data.text.size() <= 1000)
+          && (!('img' in request.resource.data) || request.resource.data.img.size() < 700000);
+        allow update, delete: if isOwner();
+      }
+    }
+  }
+}
